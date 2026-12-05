@@ -19,7 +19,7 @@ npm run dev
 
 Live at https://aicodedecode.github.io/solvecv/
 
-- `.github/workflows/pages.yml` builds a static export (`output: "export"`, base path `/solvecv`) and publishes `out/` to the `gh-pages` branch on every push to `main`, and every 6 hours to refresh jobs.
+- `.github/workflows/pages.yml` builds a static export (`output: "export"`, base path `/solvecv`) and deploys `out/` through GitHub Actions Pages on every push to `main`, and every 6 hours to refresh jobs.
 - Jobs are fetched at build time into `/data/jobs.json` and one page per job; search and filters run in the browser.
 - AI tools call Google Gemini from the browser with each visitor's own free key (aistudio.google.com/apikey), stored only in their localStorage.
 - Optional repo secrets: `ADZUNA_APP_ID` + `ADZUNA_APP_KEY` (more India/UK/US jobs with salaries), `ALERTS_WEBHOOK_URL` (a public signup endpoint for job alerts).
