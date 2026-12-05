@@ -4,6 +4,9 @@ import { useState, useMemo, useEffect } from "react";
 import Link from "next/link";
 import { marked } from "marked";
 import type { Tool } from "@/lib/tools";
+import { buildPrompt } from "@/lib/tools";
+import { runGemini } from "@/lib/ai";
+import GeminiKey from "@/components/GeminiKey";
 
 export default function ToolRunner({ tool }: { tool: Tool }) {
   const [values, setValues] = useState<Record<string, string>>({});
@@ -20,23 +23,15 @@ export default function ToolRunner({ tool }: { tool: Tool }) {
     setError("");
     setResult("");
     try {
-      const r = await fetch("/api/ai", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ tool: tool.slug, values }),
-      });
-      const data = await r.json();
-      if (data.error) setError(data.error);
-      else {
-        setResult(data.result);
-        try {
-          const saved = JSON.parse(localStorage.getItem("solvecv:history") || "[]");
-          saved.unshift({ tool: tool.slug, name: tool.name, at: Date.now(), input: values, result: data.result });
-          localStorage.setItem("solvecv:history", JSON.stringify(saved.slice(0, 50)));
-        } catch { /* storage unavailable */ }
-      }
-    } catch {
-      setError("Could not reach the AI engine. Try again.");
+      const text = await runGemini(buildPrompt(tool, values));
+      setResult(text);
+      try {
+        const saved = JSON.parse(localStorage.getItem("solvecv:history") || "[]");
+        saved.unshift({ tool: tool.slug, name: tool.name, at: Date.now(), input: values, result: text });
+        localStorage.setItem("solvecv:history", JSON.stringify(saved.slice(0, 50)));
+      } catch { /* storage unavailable */ }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not reach the AI engine. Try again.");
     }
     setLoading(false);
   }
@@ -56,6 +51,7 @@ export default function ToolRunner({ tool }: { tool: Tool }) {
   return (
     <div className="grid lg:grid-cols-2 gap-8">
       <div>
+        <GeminiKey />
         {tool.fields?.map((f) => (
           <div key={f.name} className="mb-4">
             <label className="block text-sm font-medium mb-1" htmlFor={f.name}>{f.label}</label>
@@ -115,7 +111,7 @@ export default function ToolRunner({ tool }: { tool: Tool }) {
           </div>
         ) : (
           <div className="hairline p-5 h-full flex items-center justify-center text-sm" style={{ color: "var(--mute)" }}>
-            Fill the left side and run it. Nothing is stored on a server.
+            Fill the left side and run it. Your text goes only to Google Gemini; nothing is stored on a server.
           </div>
         )}
       </div>

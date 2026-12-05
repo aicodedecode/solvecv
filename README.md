@@ -15,15 +15,17 @@ npm install
 npm run dev
 ```
 
-## Deploy on Vercel
+## Deploy on GitHub Pages
 
-1. Push this repo to GitHub and import it in Vercel.
-2. Set the environment variable `GEMINI_API_KEY` (get a key at aistudio.google.com). The AI tools fail with a clear message until it is set.
-3. Optional: set `ALERTS_WEBHOOK_URL` to an email-provider endpoint (Buttondown, Mailchimp, Resend) to switch on job alerts. Without it, the subscribe form says delivery is not wired up.
-4. Optional: set `NEXT_PUBLIC_SITE_URL` to the live domain for sitemap/robots.
-5. Deploy. The job index fills on the first request after deploy.
+Live at https://aicodedecode.github.io/solvecv/
+
+- `.github/workflows/pages.yml` builds a static export (`output: "export"`, base path `/solvecv`) and publishes `out/` to the `gh-pages` branch on every push to `main`, and every 6 hours to refresh jobs.
+- Jobs are fetched at build time into `/data/jobs.json` and one page per job; search and filters run in the browser.
+- AI tools call Google Gemini from the browser with each visitor's own free key (aistudio.google.com/apikey), stored only in their localStorage.
+- Optional repo secrets: `ADZUNA_APP_ID` + `ADZUNA_APP_KEY` (more India/UK/US jobs with salaries), `ALERTS_WEBHOOK_URL` (a public signup endpoint for job alerts).
+- Custom domain: add it in Settings → Pages and set `NEXT_PUBLIC_BASE_PATH` to empty in the workflow.
 
 ## Where data lives
 
 - Application tracker and tool history: browser localStorage (`solvecv:apps`, `solvecv:history`). Nothing is stored server-side.
-- Job index: in-memory cache, 30-minute TTL, refetched per cold start. No database needed.
+- Job index: snapshot built every 6 hours into `/data/jobs.json`. No database needed.

@@ -3,6 +3,18 @@
 import { useEffect, useState, useCallback, useRef } from "react";
 import Link from "next/link";
 import type { Job } from "@/lib/jobs";
+import { filterJobs, facetCounts } from "@/lib/jobsearch";
+import { asset } from "@/lib/site";
+
+let indexPromise: Promise<{ jobs: Job[]; updatedAt?: string }> | null = null;
+function loadIndex() {
+  if (!indexPromise) {
+    indexPromise = fetch(asset("/data/jobs.json"))
+      .then((r) => { if (!r.ok) throw new Error(String(r.status)); return r.json(); })
+      .catch((e) => { indexPromise = null; throw e; });
+  }
+  return indexPromise;
+}
 
 type Counts = { country: Record<string, number>; category: Record<string, number>; type: Record<string, number> };
 
@@ -25,6 +37,7 @@ export default function JobsPage() {
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState("");
+  const [updatedAt, setUpdatedAt] = useState("");
   const firstLoad = useRef(true);
 
   const fetchJobs = useCallback(
@@ -33,20 +46,28 @@ export default function JobsPage() {
       else setLoading(true);
       setError("");
       try {
-        const params = new URLSearchParams();
-        if (q.trim()) params.set("q", q.trim());
-        if (country !== "all") params.set("country", country);
-        if (category !== "all") params.set("category", category);
-        if (type !== "all") params.set("type", type);
-        if (remoteOnly) params.set("remote", "1");
-        params.set("sort", sort);
-        params.set("page", String(p));
-        const r = await fetch("/api/jobs?" + params.toString());
-        const d = await r.json();
-        setJobs((prev) => (append ? [...prev, ...(d.jobs || [])] : d.jobs || []));
-        setTotal(d.total || 0);
-        if (d.counts) setCounts(d.counts);
-        if (d.error) setError(d.error);
+        const d = await loadIndex();
+        const all = d.jobs || [];
+        const opts = {
+          q: q.trim() || undefined,
+          country: country !== "all" ? country : undefined,
+          category: category !== "all" ? category : undefined,
+          type: type !== "all" ? type : undefined,
+          remote: remoteOnly ? true : undefined,
+          sort,
+        };
+        const filtered = filterJobs([...all], opts);
+        const per = 25;
+        const slice = filtered.slice((p - 1) * per, p * per);
+        setJobs((prev) => (append ? [...prev, ...slice] : slice));
+        setTotal(filtered.length);
+        setCounts({
+          country: facetCounts(filterJobs([...all], { ...opts, country: undefined })).country,
+          category: facetCounts(filterJobs([...all], { ...opts, category: undefined })).category,
+          type: facetCounts(filterJobs([...all], { ...opts, type: undefined })).type,
+        });
+        if (d.updatedAt) setUpdatedAt(d.updatedAt);
+        if (all.length === 0) setError("Job sources did not respond at the last refresh. The board refreshes every 6 hours.");
       } catch {
         setError("Could not load the job index. Try again in a minute.");
       }
@@ -57,14 +78,27 @@ export default function JobsPage() {
     [q, country, category, type, remoteOnly, sort]
   );
 
+  const [ready, setReady] = useState(false);
   useEffect(() => {
+    // Static export: read ?q=, ?category=, ?country=, ?type= links from the home page on the client.
+    const sp = new URLSearchParams(window.location.search);
+    if (sp.get("q")) setQ(sp.get("q") || "");
+    if (sp.get("category")) setCategory(sp.get("category") || "all");
+    if (sp.get("country")) setCountry(sp.get("country") || "all");
+    if (sp.get("type")) setType(sp.get("type") || "all");
+    if (sp.get("remote") === "1") setRemoteOnly(true);
+    setReady(true);
+  }, []);
+
+  useEffect(() => {
+    if (!ready) return;
     const t = setTimeout(() => {
       setPage(1);
       fetchJobs(1, false);
     }, q.trim() ? 300 : 0);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q, country, category, type, remoteOnly, sort]);
+  }, [ready, q, country, category, type, remoteOnly, sort]);
 
   const pages = Math.ceil(total / 25);
   const hasMore = page < pages;
@@ -86,7 +120,7 @@ export default function JobsPage() {
       <h1 className="text-4xl font-bold tracking-tight mb-3">
         Live <span className="gradient-text">jobs</span>
       </h1>
-      <p className="text-zinc-500 mb-8">Refreshed continuously from five public job sources. Every listing opens at the original employer posting.</p>
+      <p className="text-zinc-500 mb-8">Refreshed every 6 hours from public job sources{updatedAt ? " (last update " + new Date(updatedAt).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) + ")" : ""}. Every listing opens at the original employer posting.</p>
 
       {/* Search bar */}
       <div className="relative mb-4">

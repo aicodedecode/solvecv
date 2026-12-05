@@ -1,3 +1,7 @@
+import { promises as fs } from "fs";
+import path from "path";
+import { createHash } from "crypto";
+
 export type Job = {
   id: string;
   title: string;
@@ -73,7 +77,8 @@ function detectCategory(text: string): string {
 }
 
 function makeId(source: string, url: string): string {
-  return Buffer.from(source + "|" + url).toString("base64url").slice(0, 60);
+  // Hash, not a truncated base64 prefix: many urls share their first 45 characters.
+  return source.slice(0, 3) + "-" + createHash("sha1").update(source + "|" + url).digest("hex").slice(0, 16);
 }
 
 let cache: { jobs: Job[]; at: number } | null = null;
@@ -86,7 +91,7 @@ const sub = (o: Raw, k: string): Raw => (o[k] && typeof o[k] === "object" ? (o[k
 async function fetchJson(url: string, headers: Record<string, string> = {}): Promise<unknown> {
   const r = await fetch(url, {
     headers: { "User-Agent": "solvecv/1.0 (job aggregator)", Accept: "application/json", ...headers },
-    next: { revalidate: 1800 },
+    cache: "no-store",
   });
   if (!r.ok) throw new Error(String(r.status));
   return r.json();
@@ -239,8 +244,11 @@ async function loadAdzuna(): Promise<Job[]> {
 
 const SOURCES = [loadAdzuna, loadArbeitnow, loadRemotive, loadJobicy, loadRemoteOk];
 
-export async function getJobs(): Promise<Job[]> {
-  if (cache && Date.now() - cache.at < TTL) return cache.jobs;
+// One snapshot per build: every page and /data/jobs.json read the same file,
+// so job ids in the index always match the generated /jobs/[id] pages.
+const SNAPSHOT = path.join(process.cwd(), ".jobs-snapshot.json");
+
+async function fetchAll(): Promise<Job[]> {
   const results = await Promise.allSettled(SOURCES.map((fn) => fn()));
   const jobs: Job[] = [];
   const seen = new Set<string>();
@@ -255,117 +263,48 @@ export async function getJobs(): Promise<Job[]> {
     }
   }
   jobs.sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+  return jobs;
+}
+
+let inflight: Promise<Job[]> | null = null;
+
+export async function getJobs(): Promise<Job[]> {
+  if (cache && Date.now() - cache.at < TTL) return cache.jobs;
+  if (!inflight) {
+    inflight = (async () => {
+      const readSnap = async (): Promise<Job[] | null> => {
+        try {
+          const snap = JSON.parse(await fs.readFile(SNAPSHOT, "utf8")) as { at: number; jobs: Job[] };
+          if (Date.now() - snap.at < TTL) return snap.jobs;
+        } catch { /* no snapshot yet */ }
+        return null;
+      };
+      const existing = await readSnap();
+      if (existing) return existing;
+      // Build workers run in parallel: one takes the lock and fetches, the rest wait for its file.
+      const lock = SNAPSHOT + ".lock";
+      let owner = false;
+      try { await (await fs.open(lock, "wx")).close(); owner = true; } catch { owner = false; }
+      if (!owner) {
+        for (let i = 0; i < 120; i++) {
+          await new Promise((r) => setTimeout(r, 500));
+          const snap = await readSnap();
+          if (snap) return snap;
+        }
+      }
+      try {
+        const jobs = await fetchAll();
+        try { await fs.writeFile(SNAPSHOT, JSON.stringify({ at: Date.now(), jobs })); } catch { /* read-only fs */ }
+        return jobs;
+      } finally {
+        if (owner) await fs.rm(lock, { force: true });
+      }
+    })().finally(() => { inflight = null; });
+  }
+  const jobs = await inflight;
   if (jobs.length > 0) cache = { jobs, at: Date.now() };
   return jobs;
 }
 
-export type FilterOpts = {
-  q?: string;
-  country?: string;
-  category?: string;
-  type?: string;
-  remote?: boolean;
-  sort?: "date" | "relevance";
-};
-
-const isWordChar = (c: string) => /[a-z0-9+#.]/.test(c);
-
-// "exact": token is a full word in hay ("react" inside "react developer").
-// "prefix": token starts a word but extends it ("analyst" inside "analysts").
-function wordMatch(hay: string, token: string): "exact" | "prefix" | "none" {
-  if (!hay || !token) return "none";
-  let i = hay.indexOf(token);
-  while (i !== -1) {
-    const before = i === 0 ? " " : hay[i - 1];
-    const end = i + token.length;
-    const after = end >= hay.length ? " " : hay[end];
-    if (!isWordChar(before) && !isWordChar(after)) return "exact";
-    if (!isWordChar(before)) return "prefix";
-    i = hay.indexOf(token, i + 1);
-  }
-  return "none";
-}
-
-function recencyBonus(date: string | null): number {
-  if (!date) return 0;
-  const age = Date.now() - Date.parse(date);
-  if (!Number.isFinite(age)) return 0;
-  const days = age / 86400000;
-  if (days <= 3) return 2;
-  if (days <= 7) return 1;
-  if (days <= 14) return 0.5;
-  return 0;
-}
-
-export function relevanceScore(j: Job, tokens: string[]): number {
-  const title = j.title.toLowerCase();
-  const company = j.company.toLowerCase();
-  const tags = j.tags.join(" ").toLowerCase();
-  const location = j.location.toLowerCase();
-  let score = 0;
-  for (const t of tokens) {
-    const tm = wordMatch(title, t);
-    if (tm === "exact") score += 4;
-    else if (tm === "prefix") score += 2;
-    const gm = wordMatch(tags, t);
-    if (gm === "exact") score += 1.5;
-    else if (gm === "prefix") score += 0.75;
-    if (wordMatch(company, t) !== "none") score += 1;
-    if (wordMatch(location, t) !== "none") score += 1;
-  }
-  if (tokens.length > 1) {
-    const phrase = tokens.join(" ");
-    if (title.includes(phrase)) score += 3;
-    else if (tags.includes(phrase) || location.includes(phrase)) score += 1.5;
-  }
-  return score + recencyBonus(j.date);
-}
-
-export function filterJobs(jobs: Job[], opts: FilterOpts): Job[] {
-  const q = (opts.q || "").trim().toLowerCase();
-  const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
-  const filtered = jobs.filter((j) => {
-    if (opts.remote === true && !j.remote) return false;
-    if (opts.country && opts.country !== "all" && j.country !== opts.country) return false;
-    if (opts.category && opts.category !== "all" && j.category !== opts.category) return false;
-    if (opts.type && opts.type !== "all" && j.type !== opts.type) return false;
-    if (q) {
-      const hay = (j.title + " " + j.company + " " + j.tags.join(" ") + " " + j.location).toLowerCase();
-      if (!tokens.every((t) => wordMatch(hay, t) !== "none")) return false;
-    }
-    return true;
-  });
-  if (tokens.length > 0 && opts.sort !== "date") {
-    return filtered.sort(
-      (a, b) =>
-        relevanceScore(b, tokens) - relevanceScore(a, tokens) ||
-        (b.date || "").localeCompare(a.date || "")
-    );
-  }
-  return filtered.sort((a, b) => (b.date || "").localeCompare(a.date || ""));
-}
-
-export function facetCounts(jobs: Job[]): {
-  country: Record<string, number>;
-  category: Record<string, number>;
-  type: Record<string, number>;
-} {
-  const out = { country: {} as Record<string, number>, category: {} as Record<string, number>, type: {} as Record<string, number> };
-  for (const j of jobs) {
-    out.country[j.country] = (out.country[j.country] || 0) + 1;
-    out.category[j.category] = (out.category[j.category] || 0) + 1;
-    if (j.type) out.type[j.type] = (out.type[j.type] || 0) + 1;
-  }
-  return out;
-}
-
-export const COUNTRY_LIST = [
-  "remote", "india", "united states", "united kingdom", "germany", "canada", "france",
-  "netherlands", "singapore", "australia", "spain", "poland", "middle east", "other",
-];
-
-export const CATEGORY_LIST = [
-  "engineering", "data and ai", "design", "product", "marketing", "support", "finance", "hr", "sales", "healthcare", "other",
-];
-
-export const TYPE_LIST = ["full-time", "part-time", "contract", "internship"];
+export { filterJobs, facetCounts, relevanceScore, COUNTRY_LIST, CATEGORY_LIST, TYPE_LIST } from "./jobsearch";
+export type { FilterOpts } from "./jobsearch";

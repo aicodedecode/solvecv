@@ -10,15 +10,23 @@ export default function Subscribe() {
 
   async function submit() {
     setState("sending");
+    const webhook = process.env.NEXT_PUBLIC_ALERTS_WEBHOOK_URL;
+    if (!email.trim() || !/.+@.+\..+/.test(email.trim())) {
+      setState("error"); setMsg("A valid email is required."); return;
+    }
+    if (!webhook) {
+      setState("error");
+      setMsg("Job alerts open soon. Until then, bookmark the job board; it refreshes every 6 hours.");
+      return;
+    }
     try {
-      const r = await fetch("/api/subscribe", {
+      const r = await fetch(webhook, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email }),
+        body: JSON.stringify({ email: email.trim(), source: "solvecv-alerts", subscribedAt: new Date().toISOString() }),
       });
-      const d = await r.json();
       if (r.ok) { setState("done"); }
-      else { setState("error"); setMsg(d.error || "Something went wrong."); }
+      else { setState("error"); setMsg("The email provider rejected the signup."); }
     } catch {
       setState("error");
       setMsg("Could not reach the signup endpoint.");
@@ -34,7 +42,7 @@ export default function Subscribe() {
       {state === "done" ? (
         <div className="hairline p-6">
           <p className="font-medium">You are on the list.</p>
-          <p className="text-sm mt-1" style={{ color: "var(--mute)" }}>First email lands Friday. Until then, the <Link href="/jobs" className="underline underline-offset-4">job board</Link> refreshes continuously.</p>
+          <p className="text-sm mt-1" style={{ color: "var(--mute)" }}>First email lands Friday. Until then, the <Link href="/jobs" className="underline underline-offset-4">job board</Link> refreshes every 6 hours.</p>
         </div>
       ) : (
         <div>

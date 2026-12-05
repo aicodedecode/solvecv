@@ -1,6 +1,9 @@
 "use client";
 
 import { useState } from "react";
+import { getTool, buildPrompt } from "@/lib/tools";
+import { runGemini } from "@/lib/ai";
+import GeminiKey from "@/components/GeminiKey";
 
 const FIELDS = [
   "name", "headline", "email", "phone", "links", "city", "summary", "skills",
@@ -20,9 +23,6 @@ const EMPTY: Record<Form, string> = {
   experience: "", projects: "", education: "", extras: "", targetRole: "",
 };
 
-const INSTRUCTIONS = `Return ONLY valid JSON (no markdown fences, no commentary) matching this shape:
-{"name":"","headline":"","contact":{"email":"","phone":"","links":"","city":""},"summary":"","skills":[""],"experience":[{"role":"","company":"","period":"","bullets":[""]}],"projects":[{"name":"","bullets":[""]}],"education":[""],"extras":[""]}
-Rules: summary under 40 words. Bullets start with strong verbs and end with outcomes; use [bracketed placeholders] for unknown numbers, never invent. Drop filler sections. One page of content.`;
 
 export default function ResumeBuilder() {
   const [form, setForm] = useState<Record<Form, string>>({ ...EMPTY });
@@ -40,18 +40,11 @@ export default function ResumeBuilder() {
     setLoading(true); setError(""); setCv(null);
     const details = FIELDS.filter((f) => form[f]).map((f) => LABELS[f] + ": " + form[f]).join("\n");
     try {
-      const r = await fetch("/api/ai", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ tool: "resume-build", values: { details, targetRole: form.targetRole || "" }, instructions: INSTRUCTIONS }),
-      });
-      const d = await r.json();
-      if (d.error) setError(d.error);
-      else {
-        const text = String(d.result).replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/, "").trim();
-        try { setCv(JSON.parse(text)); } catch { setError("The model returned text that is not valid JSON. Run it again."); }
-      }
-    } catch { setError("Could not reach the AI engine. Try again."); }
+      const tool = getTool("resume-build")!;
+      const result = await runGemini(buildPrompt(tool, { details, targetRole: form.targetRole || "" }));
+      const text = String(result).replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/, "").trim();
+      try { setCv(JSON.parse(text)); } catch { setError("The model returned text that is not valid JSON. Run it again."); }
+    } catch (e) { setError(e instanceof Error ? e.message : "Could not reach the AI engine. Try again."); }
     setLoading(false);
   }
 
@@ -61,10 +54,11 @@ export default function ResumeBuilder() {
     <div className="max-w-5xl mx-auto px-4 py-10">
       <h1 className="text-3xl font-semibold mb-2" style={{ fontFamily: "Georgia, serif" }}>Resume builder</h1>
       <p className="text-sm mb-8" style={{ color: "var(--mute)" }}>
-        Fill what you have. The AI drafts the summary and bullets; the preview is print-ready A4. Nothing leaves your browser except the text you type.
+        Fill what you have. The AI drafts the summary and bullets; the preview is print-ready A4. Nothing leaves your browser except the text you type, sent to Google Gemini with your own key.
       </p>
       <div className="grid lg:grid-cols-2 gap-8">
         <div>
+          <GeminiKey />
           {FIELDS.map((f) => (
             <div key={f} className="mb-3">
               <label className="block text-sm font-medium mb-1" htmlFor={f}>{LABELS[f]}</label>

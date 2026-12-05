@@ -2,8 +2,18 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getJobs } from "@/lib/jobs";
 
-export const dynamic = "force-dynamic";
-export const maxDuration = 60;
+export const dynamicParams = false;
+
+export async function generateStaticParams() {
+  let jobs: Awaited<ReturnType<typeof getJobs>> = [];
+  try {
+    jobs = await getJobs();
+  } catch {
+    jobs = [];
+  }
+  // A static export needs at least one path; "none" renders the not-found page.
+  return jobs.length ? jobs.map((j) => ({ id: j.id })) : [{ id: "none" }];
+}
 
 export default async function JobDetail({ params }: { params: { id: string } }) {
   let jobs: Awaited<ReturnType<typeof getJobs>> = [];

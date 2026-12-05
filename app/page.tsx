@@ -8,8 +8,6 @@ import LetterFlow from "@/components/LetterFlow";
 import Spotlight from "@/components/Spotlight";
 import type { Job } from "@/lib/jobs";
 
-export const dynamic = "force-dynamic";
-export const maxDuration = 60;
 
 const COUNTRIES = [
   { slug: "remote", label: "Remote" },
